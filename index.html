@@ -176,9 +176,10 @@ function weekly(days) {
     .map(w => ({ k: w.k, start: w.k * 7 - 3, w: mean(w.ws), kcal: mean(w.ks), nW: w.ws.length, nK: w.ks.length }));
   out.forEach((w, i) => {
     const p = out[i - 1];
-    if (!p || p.k !== w.k - 1 || p.w == null || w.w == null) return;
+    // a week counts only with 4+ logged days, else a two-day week produces a wild number
+    if (!p || p.k !== w.k - 1 || p.nW < 4 || w.nW < 4) return;
     w.delta = w.w - p.w;
-    if (p.kcal == null || w.kcal == null) return;
+    if (p.nK < 4 || w.nK < 4) return;
     // change between two weekly averages spans mid-week to mid-week, so intake is the mean of both weeks
     w.intake = (p.kcal + w.kcal) / 2;
     w.maint = w.intake - w.delta * KCAL_PER_KG / 7;
