@@ -91,7 +91,8 @@ footer a { color: inherit; }
       <details><summary>Show every day</summary><div class="tablewrap"><table id="tDays"></table></div></details>
     </section>
     <footer>
-      Trend is an exponentially smoothed average of daily weigh-ins. Maintenance estimates assume
+      Trend is an exponentially smoothed average of daily weigh-ins. The first week's drop is mostly water,
+      so those days are left out of pace and maintenance. Maintenance estimates assume
       <span id="kpk"></span> kcal per kg of body weight, a rule of thumb, so treat them as rough.
       Raw data: <a id="raw" target="_blank" rel="noopener">Google Sheet</a>.
     </footer>
@@ -102,6 +103,7 @@ footer a { color: inherit; }
 const SHEET = '1yMDAtSCOSTWxNPqYFTc7IdGCaKH3001AL_70B_u5HDY';
 const KCAL_PER_KG = 7700; // rule of thumb for fat; real figure drifts when lean mass is lost too
 const WINDOW = 21;        // days used for rate and maintenance estimate
+const WATER_DAYS = 7;     // first days of the log: drop is mostly water, left out of pace and maintenance. Tune if needed.
 const csvUrl = tab => `https://docs.google.com/spreadsheets/d/${SHEET}/gviz/tq?tqx=out:csv&headers=1&sheet=${tab}`;
 
 // ---------- parsing ----------
@@ -154,7 +156,8 @@ function fit(p) { // least squares, p = [[x, y], ...]
   return { slope, icpt: my - slope * mx };
 }
 function estimate(days) {
-  const end = days.at(-1).day, win = days.filter(d => d.day > end - WINDOW);
+  const end = days.at(-1).day, dry = days[0].day + WATER_DAYS; // dry = first day that counts
+  const win = days.filter(d => d.day > end - WINDOW && d.day >= dry);
   const w = win.filter(d => d.w != null), k = win.filter(d => d.kcal != null);
   const span = w.length ? w.at(-1).day - w[0].day : 0;
   const f = w.length >= 5 && span >= 6 ? fit(w.map(d => [d.day, d.w])) : null;
@@ -162,8 +165,8 @@ function estimate(days) {
   const last7 = key => mean(days.filter(d => d.day > end - 7 && d[key] != null).map(d => d[key]));
   return {
     rate: f ? f.slope * 7 : null,
-    // first week of a diet is mostly water; while the window still reaches into it, numbers run high
-    early: end - days[0].day < WINDOW + 6,
+    early: span < 14,   // under two weeks of usable weigh-ins: still noisy
+    firstDay: dry + 6,  // earliest day a figure can exist
     intake7: last7('kcal'), prot7: last7('prot'),
     // ponytail: unlogged days assumed to look like logged ones; needs 5+ logged days in window
     tdee: f && k.length >= 5 ? intake - f.slope * KCAL_PER_KG : null,
@@ -183,7 +186,8 @@ function weekly(days) {
   out.forEach((w, i) => {
     const p = out[i - 1];
     // a week counts only with 4+ logged days, else a two-day week produces a wild number
-    if (!p || p.k !== w.k - 1 || p.nW < 4 || w.nW < 4) return;
+    // and the earlier week must lie fully after the water-weight days
+    if (!p || p.k !== w.k - 1 || p.nW < 4 || w.nW < 4 || p.start < days[0].day + WATER_DAYS) return;
     w.delta = w.w - p.w;
     if (p.nK < 4 || w.nK < 4) return;
     // change between two weekly averages spans mid-week to mid-week, so intake is the mean of both weeks
@@ -221,16 +225,17 @@ function render(days, dexa) {
     ` · last entry ${fmtDay(end.day, { month: 'long', day: 'numeric', year: 'numeric' })}`;
   $('app').hidden = false;
 
+  const wait = end.day < est.firstDay ? `First figure ${fmtDay(est.firstDay)}: water-weight week left out` : 'Needs 5 weigh-ins and 5 calorie days';
   const tile = (label, value, unit, sub, cls = '') =>
     `<div class="tile ${cls}"><div class="label">${label}</div><div class="value">${value}${value !== '–' && unit ? `<span class="unit">${unit}</span>` : ''}</div><div class="delta">${sub || ''}</div></div>`;
   $('tiles').innerHTML =
     tile('Trend weight', last ? n1(last.trend) : '–', 'kg',
       last && first !== last ? `${deltaHtml(last.trend - first.w, 'kg')} since ${fmtDay(first.day)}` : 'First weigh-in logged', 'hero') +
     tile('Pace', est.rate == null ? '–' : signed(est.rate, 2), 'kg/week',
-      est.rate == null ? 'Needs a week of weigh-ins' : est.early ? 'Early: includes first-week water loss' : `Last ${WINDOW} days`) +
+      est.rate == null ? wait : est.early ? 'Early: under two weeks of data' : `Last ${WINDOW} days`) +
     tile('Intake', n0(est.intake7), 'kcal/day', 'Last 7 days' + (est.prot7 != null ? ` · ${n0(est.prot7)} g protein` : '')) +
     tile('Estimated maintenance', n0(est.tdee), 'kcal/day',
-      est.tdee == null ? 'Needs a week of data' : est.early ? 'Early, runs high: first-week water loss still counted' : `From intake and weight change, last ${WINDOW} days`) +
+      est.tdee == null ? wait : est.early ? 'Early: under two weeks of data' : `From intake and weight change, last ${WINDOW} days`) +
     tile('Body fat', lastScan?.bf != null ? n1(lastScan.bf) : '–', '%',
       lastScan ? `DEXA, ${fmtDay(lastScan.day)}${dexa.length > 1 && base.bf != null && lastScan.bf != null ? ' · ' + deltaHtml(lastScan.bf - base.bf, 'pts') : ''}` : 'No scan yet');
 
@@ -255,8 +260,19 @@ function render(days, dexa) {
   });
   const mk = (id, cfg) => charts.push(new Chart($(id), cfg));
 
+  // shaded band over the water-weight days; label only when the band is wide enough to hold it
+  const waterBand = { id: 'waterBand', beforeDatasetsDraw(c) {
+    const { ctx, chartArea: a, scales: { x } } = c, t = 'Water weight';
+    const l = Math.max(a.left, x.getPixelForValue(days[0].day - .5)), r = Math.min(a.right, x.getPixelForValue(days[0].day + WATER_DAYS - .5));
+    if (r <= l) return;
+    ctx.save();
+    ctx.globalAlpha = .12; ctx.fillStyle = css('--weight'); ctx.fillRect(l, a.top, r - l, a.bottom - a.top);
+    ctx.globalAlpha = 1; ctx.fillStyle = ink2; ctx.font = '12px system-ui, sans-serif'; ctx.textBaseline = 'bottom';
+    if (r - l > ctx.measureText(t).width + 12) ctx.fillText(t, l + 6, a.bottom - 6);
+    ctx.restore();
+  } };
   mk('cWeight', {
-    type: 'line',
+    type: 'line', plugins: [waterBand],
     data: { datasets: [
       { label: 'Trend', data: days.filter(d => d.w != null).map(d => ({ x: d.day, y: +d.trend.toFixed(2) })),
         borderColor: css('--weight'), backgroundColor: css('--weight'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, tension: .2, pointStyle: 'line' },
@@ -346,8 +362,11 @@ function demo() {
   console.assert(est.rate < 0, 'rate should be negative', est);
   console.assert(mergeLog([['2026-01-01', '90', ''], ['2026-01-01', '', '2,150'], ['2026-01-01', '89,5', '']])[0].w === 89.5, 'merge: last value wins');
   console.assert(mergeLog([['2026-01-01', '', '2000', '150', 'x']])[0].prot === 150, 'protein column');
-  const wk = mergeLog([0, 1, 2, 3, 4, 5, 6].map(i => [`2026-01-0${i + 1}`, String(90 - i * .3), '2000']));
-  console.assert(estimate(wk).early && Math.abs(estimate(wk).tdee - (2000 + .3 * KCAL_PER_KG)) < 1, 'one-week estimate shown, flagged early');
+  // fast water drop for WATER_DAYS, then a steady 0.1 kg/day: estimate must see only the steady part
+  const wk = mergeLog(Array.from({ length: WATER_DAYS + 7 }, (_, i) =>
+    [new Date((start + i) * 864e5).toISOString().slice(0, 10), String(i < WATER_DAYS ? 95 - i * .5 : 91 - (i - WATER_DAYS) * .1), '2000']));
+  console.assert(estimate(wk).early && Math.abs(estimate(wk).tdee - (2000 + .1 * KCAL_PER_KG)) < 1, 'water days excluded from estimate', estimate(wk));
+  console.assert(estimate(wk.slice(0, WATER_DAYS + 3)).tdee === null, 'no estimate until enough dry days');
   console.assert(parseCsv('"a","b ""x"", c"\n"1",""')[0][1] === 'b "x", c', 'csv quoting');
   return [days, parseDexa([['2026-08-28', '104.6', '35.0', '36.6', '64.9'], ['2026-10-27', '98.9', '32.1', '31.7', '64.1']])];
 }
