@@ -127,10 +127,11 @@ function mergeLog(rows) {
   const m = new Map();
   for (const r of rows) {
     const day = dayNum(r[0]); if (day == null) continue;
-    const d = m.get(day) || { day, w: null, kcal: null }; m.set(day, d);
-    const w = dec(r[1]), k = int(r[2]);
+    const d = m.get(day) || { day, w: null, kcal: null, prot: null }; m.set(day, d);
+    const w = dec(r[1]), k = int(r[2]), p = int(r[3]);
     if (w != null) d.w = w;
     if (k != null) d.kcal = k;
+    if (p != null) d.prot = p;
   }
   const days = [...m.values()].filter(d => d.w != null || d.kcal != null).sort((a, b) => a.day - b.day);
   let t = null, prev = null;
@@ -155,25 +156,30 @@ function fit(p) { // least squares, p = [[x, y], ...]
 function estimate(days) {
   const end = days.at(-1).day, win = days.filter(d => d.day > end - WINDOW);
   const w = win.filter(d => d.w != null), k = win.filter(d => d.kcal != null);
-  const f = w.length >= 8 && w.at(-1).day - w[0].day >= 10 ? fit(w.map(d => [d.day, d.w])) : null;
+  const span = w.length ? w.at(-1).day - w[0].day : 0;
+  const f = w.length >= 5 && span >= 6 ? fit(w.map(d => [d.day, d.w])) : null;
   const intake = mean(k.map(d => d.kcal));
+  const last7 = key => mean(days.filter(d => d.day > end - 7 && d[key] != null).map(d => d[key]));
   return {
     rate: f ? f.slope * 7 : null,
-    intake7: mean(days.filter(d => d.day > end - 7 && d.kcal != null).map(d => d.kcal)),
-    // ponytail: unlogged days assumed to look like logged ones; needs 8+ logged days in window
-    tdee: f && k.length >= 8 ? intake - f.slope * KCAL_PER_KG : null,
+    // first week of a diet is mostly water; while the window still reaches into it, numbers run high
+    early: end - days[0].day < WINDOW + 6,
+    intake7: last7('kcal'), prot7: last7('prot'),
+    // ponytail: unlogged days assumed to look like logged ones; needs 5+ logged days in window
+    tdee: f && k.length >= 5 ? intake - f.slope * KCAL_PER_KG : null,
   };
 }
 function weekly(days) {
   const m = new Map();
   for (const d of days) {
     const k = Math.floor((d.day + 3) / 7); // Monday-start weeks
-    const w = m.get(k) || { k, ws: [], ks: [] }; m.set(k, w);
+    const w = m.get(k) || { k, ws: [], ks: [], ps: [] }; m.set(k, w);
     if (d.w != null) w.ws.push(d.w);
     if (d.kcal != null) w.ks.push(d.kcal);
+    if (d.prot != null) w.ps.push(d.prot);
   }
   const out = [...m.values()].sort((a, b) => a.k - b.k)
-    .map(w => ({ k: w.k, start: w.k * 7 - 3, w: mean(w.ws), kcal: mean(w.ks), nW: w.ws.length, nK: w.ks.length }));
+    .map(w => ({ k: w.k, start: w.k * 7 - 3, w: mean(w.ws), kcal: mean(w.ks), prot: mean(w.ps), nW: w.ws.length, nK: w.ks.length }));
   out.forEach((w, i) => {
     const p = out[i - 1];
     // a week counts only with 4+ logged days, else a two-day week produces a wild number
@@ -220,9 +226,11 @@ function render(days, dexa) {
   $('tiles').innerHTML =
     tile('Trend weight', last ? n1(last.trend) : '–', 'kg',
       last && first !== last ? `${deltaHtml(last.trend - first.w, 'kg')} since ${fmtDay(first.day)}` : 'First weigh-in logged', 'hero') +
-    tile('Pace', est.rate == null ? '–' : signed(est.rate, 2), 'kg/week', est.rate == null ? 'Needs ~2 weeks of weigh-ins' : `Last ${WINDOW} days`) +
-    tile('Intake', n0(est.intake7), 'kcal/day', 'Average, last 7 days') +
-    tile('Estimated maintenance', n0(est.tdee), 'kcal/day', est.tdee == null ? 'Needs ~2 weeks of data' : 'From intake and weight change') +
+    tile('Pace', est.rate == null ? '–' : signed(est.rate, 2), 'kg/week',
+      est.rate == null ? 'Needs a week of weigh-ins' : est.early ? 'Early: includes first-week water loss' : `Last ${WINDOW} days`) +
+    tile('Intake', n0(est.intake7), 'kcal/day', 'Last 7 days' + (est.prot7 != null ? ` · ${n0(est.prot7)} g protein` : '')) +
+    tile('Estimated maintenance', n0(est.tdee), 'kcal/day',
+      est.tdee == null ? 'Needs a week of data' : est.early ? 'Early, runs high: first-week water loss still counted' : `From intake and weight change, last ${WINDOW} days`) +
     tile('Body fat', lastScan?.bf != null ? n1(lastScan.bf) : '–', '%',
       lastScan ? `DEXA, ${fmtDay(lastScan.day)}${dexa.length > 1 && base.bf != null && lastScan.bf != null ? ' · ' + deltaHtml(lastScan.bf - base.bf, 'pts') : ''}` : 'No scan yet');
 
@@ -265,7 +273,7 @@ function render(days, dexa) {
     barThickness: Math.max(2, Math.min(24, Math.floor(($('cKcal').parentElement.clientWidth - 60) / (x1 - x0)) - 2)),
     borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: 'bottom', pointStyle: 'rect',
   }];
-  if (est.tdee != null) kcalSets.push({
+  if (est.tdee != null && !est.early) kcalSets.push({ // early estimate is too rough to draw as a reference line
     type: 'line', label: `Estimated maintenance (${n0(est.tdee)})`, data: [{ x: x0, y: est.tdee }, { x: x1, y: est.tdee }],
     borderColor: ink2, backgroundColor: ink2, borderWidth: 1.5, pointRadius: 0, pointHitRadius: 0, pointStyle: 'line',
   });
@@ -310,15 +318,15 @@ function render(days, dexa) {
   });
 
   // tables
-  $('tWeeks').innerHTML = '<tr><th>Week of</th><th>Avg weight</th><th>Change</th><th>Avg intake</th><th>Implied maintenance</th></tr>' +
-    weeks.slice().reverse().map(w => `<tr><td>${fmtDay(w.start)}</td><td>${n1(w.w)}<small>${w.nW}/7 days</small></td><td>${signed(w.delta, 2)}</td><td>${n0(w.kcal)}<small>${w.nK}/7 days</small></td><td>${n0(w.maint)}</td></tr>`).join('');
+  $('tWeeks').innerHTML = '<tr><th>Week of</th><th>Avg weight</th><th>Change</th><th>Avg intake</th><th>Avg protein, g</th><th>Implied maintenance</th></tr>' +
+    weeks.slice().reverse().map(w => `<tr><td>${fmtDay(w.start)}</td><td>${n1(w.w)}<small>${w.nW}/7 days</small></td><td>${signed(w.delta, 2)}</td><td>${n0(w.kcal)}<small>${w.nK}/7 days</small></td><td>${n0(w.prot)}</td><td>${n0(w.maint)}</td></tr>`).join('');
   const dx = (r, k, dp = 1) => r[k] == null ? '–' : r[k].toFixed(dp) +
     (r !== base && base[k] != null ? `<small>${signed(r[k] - base[k], dp)}</small>` : '');
   $('tDexa').innerHTML = !dexa.length ? '<tr><td>No scans logged yet.</td></tr>' :
     '<tr><th>Date</th><th>Weight, kg</th><th>Body fat, %</th><th>Fat mass, kg</th><th>Lean mass, kg</th></tr>' +
     dexa.map(r => `<tr><td>${fmtDay(r.day, { month: 'short', day: 'numeric', year: 'numeric' })}${r === base ? '<small>baseline</small>' : ''}</td><td>${dx(r, 'w')}</td><td>${dx(r, 'bf')}</td><td>${dx(r, 'fat')}</td><td>${dx(r, 'lean')}</td></tr>`).join('');
-  $('tDays').innerHTML = '<tr><th>Date</th><th>Weight, kg</th><th>Trend, kg</th><th>Calories</th></tr>' +
-    days.slice().reverse().map(d => `<tr><td>${fmtDay(d.day, { weekday: 'short', month: 'short', day: 'numeric' })}</td><td>${n1(d.w)}</td><td>${d.w == null ? '–' : n1(d.trend)}</td><td>${n0(d.kcal)}</td></tr>`).join('');
+  $('tDays').innerHTML = '<tr><th>Date</th><th>Weight, kg</th><th>Trend, kg</th><th>Calories</th><th>Protein, g</th></tr>' +
+    days.slice().reverse().map(d => `<tr><td>${fmtDay(d.day, { weekday: 'short', month: 'short', day: 'numeric' })}</td><td>${n1(d.w)}</td><td>${d.w == null ? '–' : n1(d.trend)}</td><td>${n0(d.kcal)}</td><td>${n0(d.prot)}</td></tr>`).join('');
 }
 
 // ---------- demo + self-check: open with ?demo ----------
@@ -330,13 +338,16 @@ function demo() {
     const kcal = Math.round(1900 + rnd() * 700);
     const date = new Date((start + i) * 864e5).toISOString().slice(0, 10);
     if (rnd() > .08) rows.push([date, (w + (rnd() - .5) * .9).toFixed(1), '']);
-    if (rnd() > .08) rows.push([date, '', String(kcal)]);
+    if (rnd() > .08) rows.push([date, '', String(kcal), String(Math.round(kcal * .07))]);
     w -= (TDEE - kcal) / KCAL_PER_KG;
   }
   const days = mergeLog(rows), est = estimate(days);
   console.assert(Math.abs(est.tdee - TDEE) < 300, 'maintenance estimate off', est);
   console.assert(est.rate < 0, 'rate should be negative', est);
   console.assert(mergeLog([['2026-01-01', '90', ''], ['2026-01-01', '', '2,150'], ['2026-01-01', '89,5', '']])[0].w === 89.5, 'merge: last value wins');
+  console.assert(mergeLog([['2026-01-01', '', '2000', '150', 'x']])[0].prot === 150, 'protein column');
+  const wk = mergeLog([0, 1, 2, 3, 4, 5, 6].map(i => [`2026-01-0${i + 1}`, String(90 - i * .3), '2000']));
+  console.assert(estimate(wk).early && Math.abs(estimate(wk).tdee - (2000 + .3 * KCAL_PER_KG)) < 1, 'one-week estimate shown, flagged early');
   console.assert(parseCsv('"a","b ""x"", c"\n"1",""')[0][1] === 'b "x", c', 'csv quoting');
   return [days, parseDexa([['2026-08-28', '104.6', '35.0', '36.6', '64.9'], ['2026-10-27', '98.9', '32.1', '31.7', '64.1']])];
 }
