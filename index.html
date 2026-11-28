@@ -51,6 +51,8 @@ header { margin-bottom: 24px; }
 .seg .fat { color: var(--on-fat); } .seg .bone { padding: 0; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 10px 0 4px; font-size: 13px; color: var(--ink2); }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+.explain p { font-size: 13px; color: var(--ink2); margin: 8px 0 0; max-width: 68ch; }
+.explain a { color: inherit; }
 .toggle { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; color: var(--ink2); cursor: pointer; }
 .toggle[hidden] { display: none; }
 .toggle input { accent-color: var(--weight); margin: 0; }
@@ -85,9 +87,25 @@ footer a { color: inherit; }
       <h2>Body composition</h2>
       <p class="sub">DEXA scans: lose the fat, keep the lean mass. One bar per scan, kg</p>
       <div class="comp" id="comp"></div>
-      <div class="legend"><span><i class="lean"></i>Lean mass</span><span><i class="fat"></i>Fat</span><span><i class="bone"></i>Bone</span></div>
+      <div class="legend"><span><i class="lean"></i>Lean mass</span><span><i class="fat"></i>Fat</span><span><i class="bone"></i>Bone mineral</span></div>
       <div class="tablewrap"><table id="tDexa"></table></div>
-      <p class="note">Lean mass is everything that is not fat or bone: muscle, organs and body water. It can dip early in a diet from water alone.</p>
+      <p class="note">Lean mass is everything that is not fat or bone mineral: muscle, organs and body water. It can dip early in a diet from water alone.</p>
+      <details class="explain" id="boneWhy" hidden>
+        <summary>Why is bone only <span class="boneKg"></span> kg when a skeleton weighs about 10?</summary>
+        <p>A DEXA scan splits the body into three parts: fat, lean mass and bone mineral. The bone figure is only the hard
+          mineral in the bones, the part that blocks X-rays. It is not the weight of the skeleton.</p>
+        <p>A whole living skeleton is much more than its mineral. For a 73 kg reference man it weighs about 10.5 kg:
+          5.5 kg of bone tissue, 3.7 kg of marrow, 1.1 kg of cartilage and 0.2 kg of other tissue. Everything in it that is
+          not mineral, meaning the marrow, the cartilage, and the water and protein inside the bone itself, is counted in
+          the lean and fat blocks instead.</p>
+        <p>So both numbers are right. About 10 kg is the skeleton you could put on a scale; <span class="boneKg"></span> kg
+          is its mineral. For comparison, a study of 36 young men measured an average of 2.5 kg, give or take 0.4 kg.
+          My report does not print bone mineral, so the figure here is total weight minus fat minus lean mass.</p>
+        <p>Sources:
+          <a href="https://bionumbers.hms.harvard.edu/bionumber.aspx?id=110242" target="_blank" rel="noopener">ICRP reference skeleton masses (Publication 89, tabulated in Publication 110, Table 4.1)</a>;
+          <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC2737140/" target="_blank" rel="noopener">Kelly et al. 2009, what a whole-body DEXA scan reports</a>;
+          <a href="https://www.ncbi.nlm.nih.gov/pmc/articles/PMC5784976/" target="_blank" rel="noopener">whole-body bone mineral in young men</a>.</p>
+      </details>
     </section>
     <section class="card">
       <h2>Weight</h2>
@@ -397,7 +415,7 @@ function render(days, dexa) {
   const dx = (r, k, dp = 1) => r[k] == null ? '–' : r[k].toFixed(dp) +
     (r !== base && base[k] != null ? `<small>${signed(r[k] - base[k], dp)}</small>` : '');
   // body composition: one segmented bar per scan on a shared scale, so the fat block visibly shrinks
-  const parts = r => [['Lean mass', r.lean, 'lean'], ['Fat', r.fat, 'fat'], ['Bone', r.w - r.fat - r.lean, 'bone']].filter(p => p[1] > 0);
+  const parts = r => [['Lean mass', r.lean, 'lean'], ['Fat', r.fat, 'fat'], ['Bone mineral', r.w - r.fat - r.lean, 'bone']].filter(p => p[1] > 0);
   const scans = dexa.filter(r => r.fat != null && r.lean != null), tot = r => parts(r).reduce((s, p) => s + p[1], 0);
   const maxTot = Math.max(...scans.map(tot)), compW = $('comp').clientWidth;
   $('comp').innerHTML = scans.map(r => {
@@ -407,6 +425,9 @@ function render(days, dexa) {
       <div class="seg" role="img" aria-label="${d}: ${parts(r).map(say).join('; ')}" style="width:${t / maxTot * 100}%">` +
       parts(r).map(p => `<span class="${p[2]}" style="flex:${p[1]} 0 0" title="${say(p)}">${p[2] !== 'bone' && compW * p[1] / maxTot >= 72 ? n1(p[1]) + ' kg' : ''}</span>`).join('') + '</div></div>';
   }).join('');
+  const bone = scans.length ? parts(scans.at(-1)).find(p => p[2] === 'bone') : null;
+  $('boneWhy').hidden = !bone;
+  if (bone) document.querySelectorAll('.boneKg').forEach(e => e.textContent = n1(bone[1]));
   $('tDexa').innerHTML = !dexa.length ? '<tr><td>No scans logged yet.</td></tr>' :
     '<tr><th>Date</th><th>Weight, kg</th><th>Body fat, %</th><th>Fat mass, kg</th><th>Lean mass, kg</th></tr>' +
     dexa.map(r => `<tr><td>${fmtDay(r.day, { month: 'short', day: 'numeric', year: 'numeric' })}${r === base ? '<small>baseline</small>' : ''}</td><td>${dx(r, 'w')}</td><td>${dx(r, 'bf')}</td><td>${dx(r, 'fat')}</td><td>${dx(r, 'lean')}</td></tr>`).join('');
