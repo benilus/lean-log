@@ -267,11 +267,11 @@ function render(days, dexa) {
     const eta = est.rate == null ? 'Projection starts with the first pace figure'
       : g.eta == null ? 'Not losing at current pace'
       : `At current pace: <b>${fmtDay(g.eta, full)}</b>, ${g.eta <= g.day ? 'on time' : Math.round(g.eta - g.day) + ' days late'}`;
-    $('goal').innerHTML = `<h2>Goal: ${GOAL_BF}% body fat by ${fmtDay(g.day, full)}</h2>
+    $('goal').innerHTML = `<h2>Goal: ${GOAL_BF}% body fat by my wedding, ${fmtDay(g.day, full)}</h2>
       <p class="sub">About ${n1(g.target)} kg on the scale, if lean mass holds</p>
       <div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Progress to goal weight"><div style="width:${pct}%"></div></div>
       <div class="facts"><span><b>${pct}%</b> of the way</span><span><b>${n1(Math.max(0, g.left))} kg</b> to go</span>` +
-      (g.daysLeft > 0 ? `<span><b>${g.daysLeft}</b> days left</span><span>Needs <b>${signed(g.need, 2)} kg/week</b></span>` : '') + `<span>${eta}</span></div>
+      (g.daysLeft > 0 ? `<span><b>${g.daysLeft}</b> days to the wedding</span><span>Needs <b>${signed(g.need, 2)} kg/week</b></span>` : '') + `<span>${eta}</span></div>
       <p class="note">Counted in scale weight, so early water loss shows as progress. Each new DEXA scan resets the target weight.</p>`;
   }
 
