@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lean Log</title>
+<meta name="description" content="Daily weight, calories and DEXA scans, logged in public.">
+<style>
+:root {
+  color-scheme: light;
+  --plane: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink2: #52514e; --muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,.10);
+  --weight: #2a78d6; --kcal: #eb6834; --good: #006300; --bad: #d03b3b;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --plane: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781;
+    --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,.10);
+    --weight: #3987e5; --kcal: #d95926; --good: #0ca30c; --bad: #e66767;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--plane); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 920px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 28px; line-height: 1.2; margin: 0 0 4px; letter-spacing: -.01em; }
+h2 { font-size: 16px; margin: 0; }
+.sub { color: var(--ink2); margin: 2px 0 0; font-size: 13px; }
+header { margin-bottom: 24px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-top: 16px; }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+.tile.hero { grid-column: span 2; grid-row: span 2; display: flex; flex-direction: column; justify-content: center; }
+.label { color: var(--ink2); font-size: 13px; }
+.value { font-size: 24px; font-weight: 600; line-height: 1.25; }
+.hero .value { font-size: 56px; letter-spacing: -.02em; }
+.unit { font-size: .5em; font-weight: 500; color: var(--ink2); margin-left: 4px; }
+.delta { font-size: 13px; color: var(--ink2); }
+.delta b { font-weight: 600; }
+.delta .good { color: var(--good); } .delta .bad { color: var(--bad); }
+.chart { position: relative; height: 280px; margin-top: 12px; }
+.tablewrap { overflow-x: auto; margin-top: 12px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { color: var(--ink2); font-weight: 500; }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+td small { color: var(--muted); margin-left: 4px; }
+details summary { cursor: pointer; color: var(--ink2); font-size: 13px; margin-top: 12px; }
+.note { color: var(--ink2); font-size: 13px; margin: 12px 0 0; }
+footer { color: var(--muted); font-size: 12px; margin-top: 24px; }
+footer a { color: inherit; }
+@media (max-width: 640px) {
+  .tiles { grid-template-columns: repeat(2, 1fr); }
+  .hero .value { font-size: 48px; }
+  .chart { height: 240px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Getting lean, in public</h1>
+    <p class="sub" id="sub">Loading…</p>
+  </header>
+  <div id="app" hidden>
+    <section class="tiles" id="tiles"></section>
+    <section class="card">
+      <h2>Weight</h2>
+      <p class="sub">Morning weigh-ins and smoothed trend, kg</p>
+      <div class="chart"><canvas id="cWeight"></canvas></div>
+    </section>
+    <section class="card">
+      <h2>Calories</h2>
+      <p class="sub">Total eaten per day, kcal</p>
+      <div class="chart"><canvas id="cKcal"></canvas></div>
+    </section>
+    <section class="card">
+      <h2>Calories in vs. weight change</h2>
+      <p class="sub">One dot per week: average daily intake against change in average weight from the week before</p>
+      <div class="chart"><canvas id="cRel"></canvas></div>
+      <p class="note" id="relNote"></p>
+      <div class="tablewrap"><table id="tWeeks"></table></div>
+    </section>
+    <section class="card">
+      <h2>DEXA scans</h2>
+      <p class="sub">Body composition checkpoints</p>
+      <div class="tablewrap"><table id="tDexa"></table></div>
+    </section>
+    <section class="card">
+      <h2>Daily log</h2>
+      <details><summary>Show every day</summary><div class="tablewrap"><table id="tDays"></table></div></details>
+    </section>
+    <footer>
+      Trend is an exponentially smoothed average of daily weigh-ins. Maintenance estimates assume
+      <span id="kpk"></span> kcal per kg of body weight, a rule of thumb, so treat them as rough.
+      Raw data: <a id="raw" target="_blank" rel="noopener">Google Sheet</a>.
+    </footer>
+  </div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+const SHEET = '1yMDAtSCOSTWxNPqYFTc7IdGCaKH3001AL_70B_u5HDY';
+const KCAL_PER_KG = 7700; // rule of thumb for fat; real figure drifts when lean mass is lost too
+const WINDOW = 21;        // days used for rate and maintenance estimate
+const csvUrl = tab => `https://docs.google.com/spreadsheets/d/${SHEET}/gviz/tq?tqx=out:csv&headers=1&sheet=${tab}`;
+
+// ---------- parsing ----------
+function parseCsv(t) {
+  const rows = []; let row = [], f = '', q = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q) { if (c === '"') { if (t[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(f); f = ''; }
+    else if (c === '\n') { row.push(f); rows.push(row); row = []; f = ''; }
+    else if (c !== '\r') f += c;
+  }
+  if (f || row.length) { row.push(f); rows.push(row); }
+  return rows;
+}
+const dayNum = s => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s).trim()); return m ? Date.UTC(+m[1], m[2] - 1, +m[3]) / 864e5 : null; };
+const dec = s => { const n = parseFloat(String(s).replace(',', '.')); return isFinite(n) ? n : null; };  // 94,2 or 94.2
+const int = s => { const n = parseFloat(String(s).replace(/[,\s]/g, '')); return isFinite(n) ? n : null; }; // 2,150 or 2150
+
+// Log is append-only: several rows per date allowed, last non-empty value wins.
+function mergeLog(rows) {
+  const m = new Map();
+  for (const r of rows) {
+    const day = dayNum(r[0]); if (day == null) continue;
+    const d = m.get(day) || { day, w: null, kcal: null }; m.set(day, d);
+    const w = dec(r[1]), k = int(r[2]);
+    if (w != null) d.w = w;
+    if (k != null) d.kcal = k;
+  }
+  const days = [...m.values()].filter(d => d.w != null || d.kcal != null).sort((a, b) => a.day - b.day);
+  let t = null, prev = null;
+  for (const d of days) if (d.w != null) {
+    t = t == null ? d.w : t + (1 - 0.8 ** (d.day - prev)) * (d.w - t); // 0.8/day: smooth, ~4 days of lag
+    prev = d.day; d.trend = t;
+  }
+  return days;
+}
+const parseDexa = rows => rows.map(r => ({ day: dayNum(r[0]), w: dec(r[1]), bf: dec(r[2]), fat: dec(r[3]), lean: dec(r[4]) }))
+  .filter(r => r.day != null).sort((a, b) => a.day - b.day);
+
+// ---------- maths ----------
+const mean = a => a.length ? a.reduce((s, x) => s + x, 0) / a.length : null;
+function fit(p) { // least squares, p = [[x, y], ...]
+  const mx = mean(p.map(q => q[0])), my = mean(p.map(q => q[1]));
+  const sxx = p.reduce((s, [x]) => s + (x - mx) ** 2, 0);
+  if (!sxx) return null;
+  const slope = p.reduce((s, [x, y]) => s + (x - mx) * (y - my), 0) / sxx;
+  return { slope, icpt: my - slope * mx };
+}
+function estimate(days) {
+  const end = days.at(-1).day, win = days.filter(d => d.day > end - WINDOW);
+  const w = win.filter(d => d.w != null), k = win.filter(d => d.kcal != null);
+  const f = w.length >= 8 && w.at(-1).day - w[0].day >= 10 ? fit(w.map(d => [d.day, d.w])) : null;
+  const intake = mean(k.map(d => d.kcal));
+  return {
+    rate: f ? f.slope * 7 : null,
+    intake7: mean(days.filter(d => d.day > end - 7 && d.kcal != null).map(d => d.kcal)),
+    // ponytail: unlogged days assumed to look like logged ones; needs 8+ logged days in window
+    tdee: f && k.length >= 8 ? intake - f.slope * KCAL_PER_KG : null,
+  };
+}
+function weekly(days) {
+  const m = new Map();
+  for (const d of days) {
+    const k = Math.floor((d.day + 3) / 7); // Monday-start weeks
+    const w = m.get(k) || { k, ws: [], ks: [] }; m.set(k, w);
+    if (d.w != null) w.ws.push(d.w);
+    if (d.kcal != null) w.ks.push(d.kcal);
+  }
+  const out = [...m.values()].sort((a, b) => a.k - b.k)
+    .map(w => ({ k: w.k, start: w.k * 7 - 3, w: mean(w.ws), kcal: mean(w.ks), nW: w.ws.length, nK: w.ks.length }));
+  out.forEach((w, i) => {
+    const p = out[i - 1];
+    if (!p || p.k !== w.k - 1 || p.w == null || w.w == null) return;
+    w.delta = w.w - p.w;
+    if (p.kcal == null || w.kcal == null) return;
+    // change between two weekly averages spans mid-week to mid-week, so intake is the mean of both weeks
+    w.intake = (p.kcal + w.kcal) / 2;
+    w.maint = w.intake - w.delta * KCAL_PER_KG / 7;
+  });
+  return out;
+}
+
+// ---------- formatting ----------
+const fmtDay = (d, o = { month: 'short', day: 'numeric' }) => new Date(d * 864e5).toLocaleDateString('en-US', { ...o, timeZone: 'UTC' });
+const n0 = x => x == null ? '–' : Math.round(x).toLocaleString('en-US');
+const n1 = x => x == null ? '–' : x.toFixed(1);
+const signed = (x, dp = 1) => x == null ? '–' : (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x).toFixed(dp);
+const deltaHtml = (x, unit, dp = 1) => x == null ? '' :
+  `<b class="${x < 0 ? 'good' : x > 0 ? 'bad' : ''}">${x < 0 ? '↓' : x > 0 ? '↑' : ''} ${signed(x, dp)} ${unit}</b>`; // down is good here
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+// ---------- rendering ----------
+let charts = [];
+function render(days, dexa) {
+  charts.forEach(c => c.destroy()); charts = [];
+  const $ = id => document.getElementById(id);
+  $('raw').href = `https://docs.google.com/spreadsheets/d/${SHEET}`;
+  $('kpk').textContent = KCAL_PER_KG.toLocaleString('en-US');
+  const base = dexa[0], lastScan = dexa.at(-1);
+  if (!days.length) {
+    $('sub').textContent = 'No entries yet. First weigh-in coming soon.';
+    return;
+  }
+  const first = days.find(d => d.w != null), last = days.findLast(d => d.w != null), end = days.at(-1);
+  const est = estimate(days), weeks = weekly(days);
+  $('sub').textContent = `Day ${end.day - days[0].day + 1}` +
+    (base?.bf != null ? ` · started at ${n1(base.bf)}% body fat` : '') +
+    ` · last entry ${fmtDay(end.day, { month: 'long', day: 'numeric', year: 'numeric' })}`;
+  $('app').hidden = false;
+
+  const tile = (label, value, unit, sub, cls = '') =>
+    `<div class="tile ${cls}"><div class="label">${label}</div><div class="value">${value}${value !== '–' && unit ? `<span class="unit">${unit}</span>` : ''}</div><div class="delta">${sub || ''}</div></div>`;
+  $('tiles').innerHTML =
+    tile('Trend weight', last ? n1(last.trend) : '–', 'kg',
+      last && first !== last ? `${deltaHtml(last.trend - first.w, 'kg')} since ${fmtDay(first.day)}` : 'First weigh-in logged', 'hero') +
+    tile('Pace', est.rate == null ? '–' : signed(est.rate, 2), 'kg/week', est.rate == null ? 'Needs ~2 weeks of weigh-ins' : `Last ${WINDOW} days`) +
+    tile('Intake', n0(est.intake7), 'kcal/day', 'Average, last 7 days') +
+    tile('Estimated maintenance', n0(est.tdee), 'kcal/day', est.tdee == null ? 'Needs ~2 weeks of data' : 'From intake and weight change') +
+    tile('Body fat', lastScan?.bf != null ? n1(lastScan.bf) : '–', '%',
+      lastScan ? `DEXA, ${fmtDay(lastScan.day)}${dexa.length > 1 && base.bf != null && lastScan.bf != null ? ' · ' + deltaHtml(lastScan.bf - base.bf, 'pts') : ''}` : 'No scan yet');
+
+  // charts
+  const ink2 = css('--ink2'), muted = css('--muted'), surface = css('--surface'), grid = css('--grid');
+  Chart.defaults.color = muted;
+  Chart.defaults.borderColor = grid;
+  Chart.defaults.font.family = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+  const x0 = days[0].day - .5, x1 = Math.max(end.day, days[0].day + 13) + .5;
+  const xScale = () => ({
+    type: 'linear', min: x0, max: x1, grid: { display: false }, border: { color: css('--axis') },
+    ticks: { stepSize: Math.max(1, Math.ceil((x1 - x0) / 8)), callback: v => Number.isInteger(v) ? fmtDay(v) : '' },
+  });
+  const common = (yTitle, legend) => ({
+    maintainAspectRatio: false, animation: false,
+    interaction: { mode: 'nearest', axis: 'x', intersect: false },
+    plugins: {
+      legend: { display: legend, position: 'bottom', align: 'start', labels: { color: ink2, usePointStyle: true, boxHeight: 6, padding: 16 } },
+      tooltip: { callbacks: { title: i => fmtDay(i[0].parsed.x, { weekday: 'short', month: 'short', day: 'numeric' }) } },
+    },
+    scales: { x: xScale(), y: { border: { display: false }, title: { display: false, text: yTitle } } },
+  });
+  const mk = (id, cfg) => charts.push(new Chart($(id), cfg));
+
+  mk('cWeight', {
+    type: 'line',
+    data: { datasets: [
+      { label: 'Trend', data: days.filter(d => d.w != null).map(d => ({ x: d.day, y: +d.trend.toFixed(2) })),
+        borderColor: css('--weight'), backgroundColor: css('--weight'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, tension: .2, pointStyle: 'line' },
+      { label: 'Weigh-in', data: days.filter(d => d.w != null).map(d => ({ x: d.day, y: d.w })),
+        showLine: false, backgroundColor: muted, borderColor: surface, borderWidth: 1.5, pointRadius: 4, pointHoverRadius: 6 },
+    ] },
+    options: common('kg', true),
+  });
+
+  const kcalSets = [{
+    type: 'bar', label: 'Calories eaten', data: days.filter(d => d.kcal != null).map(d => ({ x: d.day, y: d.kcal })),
+    backgroundColor: css('--kcal'),
+    // ponytail: thickness set at render from current width, not on resize; reload after rotating phone
+    barThickness: Math.max(2, Math.min(24, Math.floor(($('cKcal').parentElement.clientWidth - 60) / (x1 - x0)) - 2)),
+    borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: 'bottom', pointStyle: 'rect',
+  }];
+  if (est.tdee != null) kcalSets.push({
+    type: 'line', label: `Estimated maintenance (${n0(est.tdee)})`, data: [{ x: x0, y: est.tdee }, { x: x1, y: est.tdee }],
+    borderColor: ink2, backgroundColor: ink2, borderWidth: 1.5, pointRadius: 0, pointHitRadius: 0, pointStyle: 'line',
+  });
+  const kOpt = common('kcal', kcalSets.length > 1);
+  kOpt.scales.y.beginAtZero = true;
+  kOpt.plugins.tooltip.filter = i => i.dataset.type === 'bar';
+  mk('cKcal', { data: { datasets: kcalSets }, options: kOpt });
+
+  // relationship: weekly intake vs weekly change
+  const pts = weeks.filter(w => w.intake != null).map(w => ({ x: Math.round(w.intake), y: +w.delta.toFixed(2), start: w.start }));
+  const f = pts.length >= 4 ? fit(pts.map(p => [p.x, p.y])) : null;
+  const relSets = [{
+    type: 'scatter', label: 'One week', data: pts, backgroundColor: css('--weight'), borderColor: surface,
+    borderWidth: 2, pointRadius: 6, pointHoverRadius: 8,
+  }];
+  const sane = f && f.slope > 0; // more food should mean less loss; otherwise data too noisy to draw a line
+  if (sane) {
+    const xs = pts.map(p => p.x), a = Math.min(...xs) - 100, b = Math.max(...xs) + 100;
+    relSets.push({ type: 'line', label: 'Best fit', data: [{ x: a, y: f.icpt + f.slope * a }, { x: b, y: f.icpt + f.slope * b }],
+      borderColor: ink2, backgroundColor: ink2, borderWidth: 1.5, pointRadius: 0, pointHitRadius: 0, pointStyle: 'line' });
+  }
+  $('cRel').parentElement.hidden = !pts.length;
+  $('relNote').textContent = !pts.length ? 'Needs two full weeks of weigh-ins and calories before the first dot appears.'
+    : sane ? `So far: weight holds steady at about ${n0(-f.icpt / f.slope)} kcal/day, and every 100 kcal/day below that is worth about ${(f.slope * 100).toFixed(2)} kg per week.`
+    : 'Line of best fit appears once there are four weeks that agree on a direction.';
+  if (pts.length) mk('cRel', {
+    data: { datasets: relSets },
+    options: {
+      maintainAspectRatio: false, animation: false,
+      plugins: {
+        legend: { display: relSets.length > 1, position: 'bottom', align: 'start', labels: { color: ink2, usePointStyle: true, boxHeight: 6, padding: 16 } },
+        tooltip: { filter: i => i.dataset.type === 'scatter', callbacks: {
+          title: i => `Week of ${fmtDay(i[0].raw.start)}`,
+          label: i => `${n0(i.raw.x)} kcal/day, ${signed(i.raw.y, 2)} kg`,
+        } },
+      },
+      scales: {
+        x: { type: 'linear', grid: { display: false }, border: { color: css('--axis') }, title: { display: true, text: 'Average intake, kcal/day' } },
+        y: { border: { display: false }, title: { display: true, text: 'Weight change, kg/week' } },
+      },
+    },
+  });
+
+  // tables
+  $('tWeeks').innerHTML = '<tr><th>Week of</th><th>Avg weight</th><th>Change</th><th>Avg intake</th><th>Implied maintenance</th></tr>' +
+    weeks.slice().reverse().map(w => `<tr><td>${fmtDay(w.start)}</td><td>${n1(w.w)}<small>${w.nW}/7 days</small></td><td>${signed(w.delta, 2)}</td><td>${n0(w.kcal)}<small>${w.nK}/7 days</small></td><td>${n0(w.maint)}</td></tr>`).join('');
+  const dx = (r, k, dp = 1) => r[k] == null ? '–' : r[k].toFixed(dp) +
+    (r !== base && base[k] != null ? `<small>${signed(r[k] - base[k], dp)}</small>` : '');
+  $('tDexa').innerHTML = !dexa.length ? '<tr><td>No scans logged yet.</td></tr>' :
+    '<tr><th>Date</th><th>Weight, kg</th><th>Body fat, %</th><th>Fat mass, kg</th><th>Lean mass, kg</th></tr>' +
+    dexa.map(r => `<tr><td>${fmtDay(r.day, { month: 'short', day: 'numeric', year: 'numeric' })}${r === base ? '<small>baseline</small>' : ''}</td><td>${dx(r, 'w')}</td><td>${dx(r, 'bf')}</td><td>${dx(r, 'fat')}</td><td>${dx(r, 'lean')}</td></tr>`).join('');
+  $('tDays').innerHTML = '<tr><th>Date</th><th>Weight, kg</th><th>Trend, kg</th><th>Calories</th></tr>' +
+    days.slice().reverse().map(d => `<tr><td>${fmtDay(d.day, { weekday: 'short', month: 'short', day: 'numeric' })}</td><td>${n1(d.w)}</td><td>${d.w == null ? '–' : n1(d.trend)}</td><td>${n0(d.kcal)}</td></tr>`).join('');
+}
+
+// ---------- demo + self-check: open with ?demo ----------
+function demo() {
+  const TDEE = 2800, rows = [], start = dayNum('2026-09-01');
+  let w = 104, seed = 7;
+  const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  for (let i = 0; i < 80; i++) {
+    const kcal = Math.round(1900 + rnd() * 700);
+    const date = new Date((start + i) * 864e5).toISOString().slice(0, 10);
+    if (rnd() > .08) rows.push([date, (w + (rnd() - .5) * .9).toFixed(1), '']);
+    if (rnd() > .08) rows.push([date, '', String(kcal)]);
+    w -= (TDEE - kcal) / KCAL_PER_KG;
+  }
+  const days = mergeLog(rows), est = estimate(days);
+  console.assert(Math.abs(est.tdee - TDEE) < 300, 'maintenance estimate off', est);
+  console.assert(est.rate < 0, 'rate should be negative', est);
+  console.assert(mergeLog([['2026-01-01', '90', ''], ['2026-01-01', '', '2,150'], ['2026-01-01', '89,5', '']])[0].w === 89.5, 'merge: last value wins');
+  console.assert(parseCsv('"a","b ""x"", c"\n"1",""')[0][1] === 'b "x", c', 'csv quoting');
+  return [days, parseDexa([['2026-08-28', '104.6', '35.0', '36.6', '64.9'], ['2026-10-27', '98.9', '32.1', '31.7', '64.1']])];
+}
+
+let state;
+async function load() {
+  try {
+    if (new URLSearchParams(location.search).has('demo')) state = demo();
+    else {
+      const [log, dexa] = await Promise.all(['Log', 'DEXA'].map(async t => {
+        const r = await fetch(csvUrl(t), { cache: 'no-store' });
+        if (!r.ok) throw new Error(`${t}: HTTP ${r.status}`);
+        return parseCsv(await r.text());
+      }));
+      state = [mergeLog(log), parseDexa(dexa)];
+    }
+    render(...state);
+  } catch (e) {
+    console.error(e);
+    document.getElementById('sub').textContent = 'Could not load the data right now. Try again in a minute.';
+  }
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => state && render(...state));
+load();
+</script>
+</body>
+</html>
