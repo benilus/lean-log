@@ -204,7 +204,7 @@ function render(days, dexa) {
   $('kpk').textContent = KCAL_PER_KG.toLocaleString('en-US');
   const base = dexa[0], lastScan = dexa.at(-1);
   if (!days.length) {
-    $('sub').textContent = 'No entries yet. First weigh-in coming soon.';
+    $('sub').textContent = (base?.bf != null ? `Starting at ${n1(base.bf)}% body fat (DEXA, ${fmtDay(base.day)}). ` : 'No entries yet. ') + 'First weigh-in coming soon.';
     return;
   }
   const first = days.find(d => d.w != null), last = days.findLast(d => d.w != null), end = days.at(-1);
